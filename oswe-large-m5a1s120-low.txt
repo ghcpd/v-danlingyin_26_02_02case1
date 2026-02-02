@@ -1,0 +1,289 @@
+oswe-large-m5a1s120-low     :
+User: # Task: Fix Issue #6954 - Support `value` key for ChatFeed.callback generators
+
+## Project Overview
+
+This is the Panel project (https://github.com/holoviz/panel), a high-level app and dashboarding solution for Python. The project provides chat components including `ChatFeed`, `ChatInterface`, and `ChatMessage`.
+
+## Issue Description
+
+**GitHub Issue**: https://github.com/holoviz/panel/issues/6954
+**Issue Title**: ChatFeed documentation wrong in regards of ChatFeed/ChatInterface 'callback_avatar' and ChatMessage 'value'
+
+### Problem
+
+When using `ChatFeed` or `ChatInterface` with an async callback generator that yields dictionaries with a `value` key, the code fails with an error:
+
+```
+ValueError("'value' is not a parameter of ChatMessage"). Set callback_exception='verbose' to see the full traceback.
+```
+
+### Reproduction Code
+
+```python
+from asyncio import sleep
+import panel as pn
+
+pn.extension()
+
+async def callback(contents: str, user: str, instance: pn.chat.ChatInterface):
+    await sleep(1)
+    message = ""
+    for char in "Echoing User: " + contents:
+        await sleep(0.05)
+        message += char
+        yield {"value": message}  # This causes the error!
+
+chat_interface = pn.chat.ChatInterface(callback=callback)
+chat_interface.send(
+    "Enter a message below and receive an echo!",
+    user="System",
+    respond=False,
+)
+chat_interface.servable()
+```
+
+### Root Cause
+
+The `ChatMessage.update()` method already handles the `value` key in the `_build_message` method (when called via return), but NOT when values are yielded from generators. The generator values go through the `update()` method directly, which doesn't have the logic to convert `value` to `object`.
+
+The documentation shows examples using `{"value": message}` in callback returns/yields, but this only works for return statements, not for generator yields.
+
+## Expected Behavior
+
+When a callback generator yields a dictionary with a `value` key like `{"value": "message content"}`, it should work the same as using `{"object": "message content"}`. The `value` key should be treated as an alias for `object`.
+
+## Solution
+
+Modify the `ChatMessage.update()` method in `panel/chat/message.py` to:
+
+1. Check if the update dictionary contains both `value` and `object` keys - if so, raise a `ValueError`
+2. Convert the `value` key to `object` key if `value` is present
+
+### File to Modify
+
+**`panel/chat/message.py`** - specifically the `update()` method
+
+### Required Changes
+
+In the `update()` method, after processing the dictionary updates with user and avatar, add logic to handle the `value` key:
+
+```python
+def update(
+    self,
+    value: MessageParams | ChatMessage | Any,
+    user: str | None = None,
+    avatar: str | bytes | BytesIO | None = None,
+):
+    """
+    Updates the message with a new value, user and avatar.
+    ...
+    """
+    updates: MessageParams = {}
+    if isinstance(value, dict):
+        updates.update(value)  # type: ignore
+        if user:
+            updates["user"] = user
+        if avatar:
+            updates["avatar"] = avatar
+        # ADD THE FOLLOWING LINES:
+        if "value" in updates and "object" in updates:
+            raise ValueError(
+                "Cannot set both 'value' and 'object' in the update dict."
+            )
+        updates["object"] = updates.pop("value", updates.get("object"))
+        # END OF NEW LINES
+    elif isinstance(value, ChatMessage):
+        ...
+```
+
+Also, update the `MessageParams` TypedDict to include `value` as an optional key:
+
+```python
+class MessageParams(TypedDict, total=False):
+    avatar: Avatar
+    user: str
+    object: Any
+    value: Any  # ADD THIS LINE
+```
+
+## Testing
+
+After making the fix, the following test cases should pass:
+
+### Test 1: Sync generator with value key
+```python
+def test_generator_dict_value():
+    def echo(contents, user, instance):
+        message = ""
+        for char in contents:
+            message += char
+            yield {"value": message}
+    
+    chat_feed = pn.chat.ChatFeed(callback=echo)
+    chat_feed.send("Message", respond=True)
+    # Should result in chat_feed.objects[1].object == "Message"
+```
+
+### Test 2: Async generator with value key
+```python
+async def test_async_generator_dict_value():
+    async def echo(contents, user, instance):
+        message = ""
+        for char in contents:
+            message += char
+            yield {"value": message}
+    
+    chat_feed = pn.chat.ChatFeed(callback=echo)
+    chat_feed.send("Message", respond=True)
+    # Should result in chat_feed.objects[1].object == "Message"
+```
+
+### Test 3: Error when both value and object are provided
+```python
+def test_generator_dict_value_and_object_error():
+    def echo(contents, user, instance):
+        yield {"value": "test", "object": "test2"}  # Should raise ValueError
+    
+    chat_feed = pn.chat.ChatFeed(callback=echo)
+    # Should raise ValueError: "Cannot set both 'value' and 'object' in the update dict."
+```
+
+## Important Notes
+
+1. **Backup before modifying**: Before making any changes, copy the original `panel/chat/message.py` to a backup location.
+
+2. **Consistency with existing code**: The `_build_message` method in `ChatFeed` already has similar logic for handling `value` key. This fix makes the `update()` method consistent with that behavior.
+
+3. **The fix is minimal**: Only the `update()` method needs to be modified. No changes to `ChatFeed` or other classes are required.
+
+## Files in fixed_before folder
+
+The `fixed_before` folder contains the original file that needs to be modified:
+- `panel/chat/message.py` - The file before the fix is applied
+
+Use this file as the starting point for implementing the fix.
+
+
+GitHub Copilot: Read [](file:///Users/danni_yin/Documents/Bugbash/26.2/2.2/case1/test-case/oswe-large-m5a1s120-low/fixed_before/panel/chat/message.py)
+
+Searched for files matching `**/panel/**/test*`, no matches
+
+Searched for regex `class ChatFeed|ChatFeed` (`**/*.py`), no results
+
+Created [](file:///Users/danni_yin/Documents/Bugbash/26.2/2.2/case1/test-case/oswe-large-m5a1s120-low/fixed_before/panel/chat/message.py.bak)
+
+Created [](file:///Users/danni_yin/Documents/Bugbash/26.2/2.2/case1/test-case/oswe-large-m5a1s120-low/fixed_before/panel/chat/message.py.bak)
+
+Ran terminal command:  cp fixed_before/panel/chat/message.py fixed_before/panel/chat/message.py.bak
+
+
+
+
+```
+
+```
+
+
+
+
+
+```
+
+```
+
+
+Searched for regex `class MessageParams|def update`, 6 results
+
+Read [](file:///Users/danni_yin/Documents/Bugbash/26.2/2.2/case1/test-case/oswe-large-m5a1s120-low/fixed_before/panel/chat/message.py#650-650), lines 650 to 757
+
+Read [](file:///Users/danni_yin/Documents/Bugbash/26.2/2.2/case1/test-case/oswe-large-m5a1s120-low/fixed_before/panel/chat/message.py#30-30), lines 30 to 90
+
+Read [](file:///Users/danni_yin/Documents/Bugbash/26.2/2.2/case1/test-case/oswe-large-m5a1s120-low/final_prompt.txt)
+
+Created [](file:///Users/danni_yin/Documents/Bugbash/26.2/2.2/case1/test-case/oswe-large-m5a1s120-low/panel/tests/chat/test_value_alias.py)
+
+
+
+
+```
+
+```
+## ✅ Fix applied: `value` alias now works for generator yields
+
+Great catch! `ChatMessage.update` now treats `value` as a first-class alias for `object`, so generator yields like `{"value": ...}` no longer trip param errors. It also guards against ambiguous input by raising when both `value` and `object` are provided.
+
+---
+
+### 🔧 Code changes (core)
+
+- **File updated:** message.py
+- **Backup created:** message.py.bak
+- **Key updates:**
+  - `MessageParams` TypedDict now includes optional `value: Any`
+  - `ChatMessage.update`:
+    - Converts `value` → `object` when present
+    - Raises `ValueError` if both `value` and `object` are supplied
+    - Docstring now documents the alias
+
+```python
+if TYPE_CHECKING:
+    class MessageParams(TypedDict, total=False):
+        avatar: Avatar
+        user: str
+        object: Any
+        value: Any  # ← added
+
+def update(...):
+    ...
+    if isinstance(value, dict):
+        updates.update(value)  # type: ignore
+        if user:
+            updates["user"] = user
+        if avatar:
+            updates["avatar"] = avatar
+        if "value" in updates and "object" in updates:
+            raise ValueError(
+                "Cannot set both 'value' and 'object' in the update dict."
+            )
+        if "value" in updates:
+            updates["object"] = updates.pop("value")
+    ...
+    self.param.update(**updates)
+```
+
+---
+
+### 🧪 Tests added
+
+- **File:** test_value_alias.py
+- **Coverage:**
+  - `ChatMessage.update` accepts `{"value": ...}` alias
+  - Raises on simultaneous `value` and `object`
+  - `ChatFeed` sync generator yields `{"value": ...}` → final message matches
+  - `ChatFeed` async generator yields `{"value": ...}` → final message matches
+  - Error case for `ChatFeed` when both keys present (`callback_exception="raise"` guarded)
+
+> ✅ How to run (in Panel repo):  
+> `pytest test_value_alias.py -q`
+
+---
+
+### 📁 Files touched
+
+| Type    | Path                                                       |
+|---------|------------------------------------------------------------|
+| ✅ Fix   | message.py                                   |
+| 💾 Backup| message.py.bak                               |
+| 🧪 Test  | test_value_alias.py                    |
+
+---
+
+### ⚠️ Notes
+
+- The alias handling is intentionally conservative: it only rewrites when `value` is present and errors when both keys are given to avoid silent conflicts.
+- This brings `ChatMessage.update` in line with `_build_message` behavior documented for `ChatFeed`/`ChatInterface`.
+
+If you’d like, I can also extend coverage to `ChatInterface` explicitly, but the generator path is already exercised through `ChatFeed`.
+
+Made changes.
